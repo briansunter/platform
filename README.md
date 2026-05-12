@@ -31,6 +31,13 @@ cd dist && python3 -m http.server 8000
 
 Then open `http://127.0.0.1:8000`.
 
+Tests:
+
+```sh
+make test       # Unit tests for the deterministic gameplay core
+make coverage   # Enforces >=90% line and branch coverage for src/game_core.c
+```
+
 ## Controls
 
 Desktop supports keyboard and mouse. Mobile uses touch on the left half for movement and the right half for firing.

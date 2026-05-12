@@ -26,27 +26,30 @@
 #define CECS_IMPLEMENTATION
 #include "cecs.h"
 
+#include "game_core.h"
 #include "generated_assets.h"
 
 #define PI 3.14159265358979323846f
 #define ARRAY_COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-#define LEVEL_END_X 137.0f
-#define DEATH_Y -8.0f
-#define GRAVITY -32.0f
-#define RUN_SPEED 9.2f
-#define RUN_ACCEL 62.0f
-#define AIR_ACCEL 34.0f
-#define FRICTION 44.0f
-#define JUMP_SPEED 15.4f
-#define JUMP_CUT_SPEED 5.4f
-#define PLAYER_W 0.72f
-#define PLAYER_H 1.28f
+#define LEVEL_END_X TRAD_LEVEL_END_X
+#define DEATH_Y TRAD_DEATH_Y
+#define GRAVITY TRAD_GRAVITY
+#define RUN_SPEED TRAD_RUN_SPEED
+#define RUN_ACCEL TRAD_RUN_ACCEL
+#define AIR_ACCEL TRAD_AIR_ACCEL
+#define FRICTION TRAD_FRICTION
+#define JUMP_SPEED TRAD_JUMP_SPEED
+#define JUMP_CUT_SPEED TRAD_JUMP_CUT_SPEED
+#define PLAYER_W TRAD_PLAYER_W
+#define PLAYER_H TRAD_PLAYER_H
 #define STAR_COUNT 120
+#define MAX_PLATFORM_COLLISIONS 128
 
-typedef struct Position { float x, y, z; } Position;
-typedef struct Velocity { float x, y; } Velocity;
-typedef struct Collider { float w, h; } Collider;
+typedef TradPosition Position;
+typedef TradVelocity Velocity;
+typedef TradCollider Collider;
+typedef TradPlayerState PlayerState;
 typedef struct Health { int hp; } Health;
 typedef struct Lifetime { float seconds; } Lifetime;
 typedef struct Pickup {
@@ -77,16 +80,6 @@ typedef struct EnemyBrain {
     float phase;
     uint8_t type;
 } EnemyBrain;
-typedef struct PlayerState {
-    float facing;
-    float coyote;
-    float jump_buffer;
-    float dash_cd;
-    float invuln;
-    float anim;
-    bool grounded;
-} PlayerState;
-
 typedef struct PlayerTag PlayerTag;
 typedef struct EnemyTag EnemyTag;
 typedef struct PlatformTag PlatformTag;
@@ -187,11 +180,11 @@ typedef struct Game {
 static Game g;
 
 static float clampf(float v, float lo, float hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
+    return trad_clampf(v, lo, hi);
 }
 
 static float lerpf(float a, float b, float t) {
-    return a + (b - a) * clampf(t, 0.0f, 1.0f);
+    return trad_lerpf(a, b, t);
 }
 
 static uint32_t rnd_u32(void) {
@@ -208,12 +201,7 @@ static float rnd_range(float lo, float hi) {
 }
 
 static bool overlap_aabb(Position *a, Collider *ac, Position *b, Collider *bc) {
-    return fabsf(a->x - b->x) < (ac->w + bc->w) * 0.5f &&
-           fabsf(a->y - b->y) < (ac->h + bc->h) * 0.5f;
-}
-
-static bool overlap_x_width(float ax, float aw, float bx, float bw) {
-    return fabsf(ax - bx) < (aw + bw) * 0.5f;
+    return trad_overlap_aabb(a->x, a->y, ac->w, ac->h, b->x, b->y, bc->w, bc->h);
 }
 
 static void add_component_types(cecs_world *world) {
@@ -240,21 +228,18 @@ static void add_component_types(cecs_world *world) {
 }
 
 static bool touch_controls_visible(void) {
-    float w = sapp_widthf();
-    float h = sapp_heightf();
-    return (w < h * 1.35f) || g.input.touch_overlay_timer > 0.0f ||
-           g.input.touch_move_down || g.input.touch_fire_down;
+    return trad_touch_controls_visible(sapp_widthf(), sapp_heightf(),
+                                       g.input.touch_overlay_timer,
+                                       g.input.touch_move_down,
+                                       g.input.touch_fire_down);
 }
 
 static float control_reserve_h(void) {
-    if (!touch_controls_visible()) return 0.0f;
-    float h = sapp_heightf();
-    return clampf(h * 0.34f, 260.0f, 520.0f);
+    return trad_control_reserve_h(sapp_heightf(), touch_controls_visible());
 }
 
 static float gameplay_view_h(void) {
-    float h = sapp_heightf() - control_reserve_h();
-    return h < 260.0f ? 260.0f : h;
+    return trad_gameplay_view_h(sapp_heightf(), control_reserve_h());
 }
 
 static float view_half_y(void) {
@@ -262,8 +247,7 @@ static float view_half_y(void) {
 }
 
 static float view_half_x(void) {
-    float aspect = sapp_widthf() / (gameplay_view_h() > 1.0f ? gameplay_view_h() : 1.0f);
-    return view_half_y() * aspect;
+    return trad_view_half_x(sapp_widthf(), gameplay_view_h(), view_half_y());
 }
 
 static cecs_entity spawn_renderable(uint8_t mesh, uint8_t kind, float x, float y, float z,
@@ -306,12 +290,11 @@ static bool platform_mesh_is_unit_width(uint8_t mesh) {
 
 static void spawn_platform(float x, float y, float w, float h, uint8_t mesh,
                            bool moving, float range_x, float range_y, float speed, float phase) {
-    float visual_sx = platform_mesh_is_unit_width(mesh) ? w : w * 0.50f;
-    cecs_entity e = spawn_renderable(mesh, RK_MESH, x, y, 0.0f, visual_sx, h, 1.24f, 0.0f);
-    float edge_skin = platform_mesh_is_unit_width(mesh) ? 0.66f : 0.12f;
-    Collider c = { fmaxf(w - edge_skin, 0.35f), h };
+    TradPlatformMetrics metrics = trad_platform_metrics(w, platform_mesh_is_unit_width(mesh));
+    cecs_entity e = spawn_renderable(mesh, RK_MESH, x, y, 0.0f, metrics.visual_sx, h, 1.24f, 0.0f);
+    Collider c = { metrics.collider_w, h };
     Platform p = { x, y, x, y, range_x, range_y, speed, phase, moving,
-                   platform_mesh_is_unit_width(mesh) ? PLATFORM_ONE_WAY : PLATFORM_SOLID };
+                   metrics.style };
     (void)CECS_ADD(&g.world, e, Collider, &c);
     (void)CECS_ADD(&g.world, e, Platform, &p);
     (void)CECS_ADD(&g.world, e, PlatformTag, NULL);
@@ -537,43 +520,15 @@ static void reset_game(void) {
     spawn_player();
 }
 
-typedef struct TouchLayout {
-    float size;
-    float gap;
-    float left_x, left_y;
-    float right_x, right_y;
-    float jump_x, jump_y;
-} TouchLayout;
-
 enum {
-    CONTROL_NONE,
-    CONTROL_LEFT,
-    CONTROL_RIGHT,
-    CONTROL_JUMP
+    CONTROL_NONE = TRAD_CONTROL_NONE,
+    CONTROL_LEFT = TRAD_CONTROL_LEFT,
+    CONTROL_RIGHT = TRAD_CONTROL_RIGHT,
+    CONTROL_JUMP = TRAD_CONTROL_JUMP
 };
 
-static TouchLayout touch_layout(void) {
-    float w = sapp_widthf();
-    float h = sapp_heightf();
-    float reserve = control_reserve_h();
-    float band_y = h - reserve;
-    float margin_x = clampf(w * 0.035f, 20.0f, 52.0f);
-    float gap = clampf(w * 0.018f, 14.0f, 34.0f);
-    float ideal = fminf(w * 0.28f, reserve * 0.76f);
-    float max_size = fmaxf(76.0f, (w - margin_x * 2.0f - gap * 3.0f) / 3.0f);
-    float size = fminf(clampf(ideal, 118.0f, 320.0f), max_size);
-    float y = band_y + (reserve - size) * 0.50f;
-    TouchLayout layout = {
-        size,
-        gap,
-        margin_x,
-        y,
-        margin_x + size + gap,
-        y,
-        w - margin_x - size,
-        y
-    };
-    return layout;
+static TradTouchLayout touch_layout(void) {
+    return trad_touch_layout(sapp_widthf(), sapp_heightf(), control_reserve_h());
 }
 
 static void clear_touch_dpad(void) {
@@ -583,25 +538,9 @@ static void clear_touch_dpad(void) {
     g.input.touch_down = false;
 }
 
-static bool point_in_rect2(float x, float y, float rx, float ry, float rw, float rh) {
-    return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
-}
-
 static int control_hit_at(float x, float y) {
-    if (!touch_controls_visible()) {
-        return CONTROL_NONE;
-    }
-    TouchLayout layout = touch_layout();
-    if (point_in_rect2(x, y, layout.left_x, layout.left_y, layout.size, layout.size)) {
-        return CONTROL_LEFT;
-    }
-    if (point_in_rect2(x, y, layout.right_x, layout.right_y, layout.size, layout.size)) {
-        return CONTROL_RIGHT;
-    }
-    if (point_in_rect2(x, y, layout.jump_x, layout.jump_y, layout.size, layout.size)) {
-        return CONTROL_JUMP;
-    }
-    return CONTROL_NONE;
+    TradTouchLayout layout = touch_layout();
+    return (int)trad_control_hit_at(&layout, touch_controls_visible(), x, y);
 }
 
 static void set_move_control(int control) {
@@ -698,46 +637,25 @@ static void player_system(cecs_world *world, void *ctx) {
     bool jump_pressed, jump_down, dash_pressed;
     collect_input(&move, &jump_pressed, &jump_down, &dash_pressed);
 
-    if (fabsf(move) > 0.05f) ps->facing = move > 0.0f ? 1.0f : -1.0f;
-    if (ps->grounded) ps->coyote = 0.13f;
-    else ps->coyote -= g.dt;
-    if (jump_pressed) ps->jump_buffer = 0.15f;
-    else ps->jump_buffer -= g.dt;
-    if (ps->dash_cd > 0.0f) ps->dash_cd -= g.dt;
-    if (ps->invuln > 0.0f) ps->invuln -= g.dt;
+    TradPlayerKinematics body = { p->x, p->y, v->x, v->y, g.checkpoint_x, g.checkpoint_y };
+    TradPlayerInput input = { move, jump_pressed, jump_down, dash_pressed, g.input.b_pressed };
+    TradPlayerStepResult step = trad_player_step(&body, ps, &input, g.dt);
+    p->x = body.x;
+    p->y = body.y;
+    v->x = body.vx;
+    v->y = body.vy;
+    g.checkpoint_x = body.checkpoint_x;
+    g.checkpoint_y = body.checkpoint_y;
 
-    float target = move * RUN_SPEED * (dash_pressed ? 1.18f : 1.0f);
-    float accel = ps->grounded ? RUN_ACCEL : AIR_ACCEL;
-    v->x = lerpf(v->x, target, accel * g.dt / fmaxf(fabsf(target - v->x), 1.0f));
-    if (fabsf(move) < 0.05f && ps->grounded) {
-        float f = FRICTION * g.dt;
-        if (fabsf(v->x) <= f) v->x = 0.0f;
-        else v->x -= (v->x > 0.0f ? f : -f);
-    }
-    if (ps->jump_buffer > 0.0f && ps->coyote > 0.0f) {
-        v->y = JUMP_SPEED;
-        ps->jump_buffer = 0.0f;
-        ps->coyote = 0.0f;
-        ps->grounded = false;
+    if (step.jumped) {
         spawn_burst(p->x, p->y - PLAYER_H * 0.45f, 8, 210, 240, 190);
     }
-    if (!jump_down && v->y > JUMP_CUT_SPEED) {
-        v->y = lerpf(v->y, JUMP_CUT_SPEED, 10.0f * g.dt);
-    }
-    if (g.input.b_pressed && ps->dash_cd <= 0.0f) {
-        v->x += ps->facing * 7.4f;
-        ps->dash_cd = 0.55f;
+    if (step.dashed) {
         spawn_burst(p->x - ps->facing * 0.25f, p->y - 0.15f, 10, 120, 220, 255);
     }
 
-    p->x = clampf(p->x, -1.5f, LEVEL_END_X + 2.0f);
-    if (p->x > g.checkpoint_x + 18.0f) {
-        g.checkpoint_x = p->x - 4.5f;
-        g.checkpoint_y = fmaxf(p->y + 1.2f, 2.2f);
-    }
-    ps->anim += g.dt * (ps->grounded ? (4.0f + fabsf(v->x) * 1.15f) : 2.2f);
-    r->yaw = ps->facing > 0.0f ? PI * 0.5f : -PI * 0.5f;
-    r->roll = ps->grounded ? sinf(ps->anim) * clampf(fabsf(v->x) * 0.018f, 0.0f, 0.18f) : clampf(v->y * 0.018f, -0.22f, 0.22f);
+    r->yaw = step.render_yaw;
+    r->roll = step.render_roll;
 }
 
 static void enemy_system(cecs_world *world, void *ctx) {
@@ -764,6 +682,18 @@ static void enemy_system(cecs_world *world, void *ctx) {
 
 static void physics_system(cecs_world *world, void *ctx) {
     (void)ctx;
+    TradPlatformCollision platforms[MAX_PLATFORM_COLLISIONS];
+    int platform_count = 0;
+
+    CECS_QUERY_EACH(world,
+        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Platform) }), {
+            if (platform_count >= MAX_PLATFORM_COLLISIONS) continue;
+            Position *p = CECS_QUERY_GET_FAST(&_q, Position);
+            Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
+            Platform *pl = CECS_QUERY_GET_FAST(&_q, Platform);
+            platforms[platform_count++] = (TradPlatformCollision){ p->x, p->y, c->w, c->h, pl->style };
+        });
+
     CECS_QUERY_EACH(world,
         ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Velocity), CECS_COMPONENT_ID(Collider) }), {
             if (CECS_QUERY_HAS_FAST(&_q, PlatformTag) || CECS_QUERY_HAS_FAST(&_q, ParticleTag)) continue;
@@ -772,71 +702,12 @@ static void physics_system(cecs_world *world, void *ctx) {
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
             PlayerState *ps = CECS_GET(world, _q.entity, PlayerState);
 
-            v->y = clampf(v->y + GRAVITY * g.dt, -24.0f, 24.0f);
-            float old_y = p->y;
-            p->x += v->x * g.dt;
-            CECS_QUERY_EACH(world,
-                ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Platform) }), {
-                    Position *pp = CECS_QUERY_GET_FAST(&_q, Position);
-                    Collider *pc = CECS_QUERY_GET_FAST(&_q, Collider);
-                    Platform *pl = CECS_QUERY_GET_FAST(&_q, Platform);
-                    if (pl->style == PLATFORM_ONE_WAY) continue;
-                    if (!overlap_aabb(p, c, pp, pc)) continue;
-                    float top = pp->y + pc->h * 0.5f;
-                    float bottom = pp->y - pc->h * 0.5f;
-                    float old_bottom = old_y - c->h * 0.5f;
-                    float old_top = old_y + c->h * 0.5f;
-                    if ((old_bottom >= top - 0.16f && v->y <= 1.0f) ||
-                        (old_top <= bottom + 0.12f && v->y > 0.0f)) {
-                        continue;
-                    }
-                    float dx = p->x - pp->x;
-                    float push = (c->w + pc->w) * 0.5f - fabsf(dx);
-                    if (push > 0.0f) {
-                        p->x += (dx >= 0.0f ? push : -push);
-                        v->x = 0.0f;
-                    }
-                });
-
-            p->y += v->y * g.dt;
-            bool grounded = false;
-            CECS_QUERY_EACH(world,
-                ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Platform) }), {
-                    Position *pp = CECS_QUERY_GET_FAST(&_q, Position);
-                    Collider *pc = CECS_QUERY_GET_FAST(&_q, Collider);
-                    Platform *pl = CECS_QUERY_GET_FAST(&_q, Platform);
-                    float top = pp->y + pc->h * 0.5f;
-                    float bottom = pp->y - pc->h * 0.5f;
-                    float old_bottom = old_y - c->h * 0.5f;
-                    float old_top = old_y + c->h * 0.5f;
-                    if (pl->style == PLATFORM_ONE_WAY) {
-                        float feet_w = fminf(c->w * 0.42f, 0.34f);
-                        float new_bottom = p->y - c->h * 0.5f;
-                        if (!overlap_x_width(p->x, feet_w, pp->x, pc->w) ||
-                            v->y > 0.0f ||
-                            old_bottom < top - 0.08f ||
-                            new_bottom > top + 0.16f) {
-                            continue;
-                        }
-                        p->y = top + c->h * 0.5f;
-                        v->y = 0.0f;
-                        grounded = true;
-                        continue;
-                    }
-                    if (!overlap_aabb(p, c, pp, pc)) continue;
-                    if (old_bottom >= top - 0.05f && v->y <= 0.0f) {
-                        p->y = top + c->h * 0.5f;
-                        v->y = 0.0f;
-                        grounded = true;
-                    } else if (old_top <= bottom + 0.05f && v->y > 0.0f) {
-                        p->y = bottom - c->h * 0.5f;
-                        v->y = 0.0f;
-                    } else {
-                        float dy = p->y - pp->y;
-                        float push = (c->h + pc->h) * 0.5f - fabsf(dy);
-                        p->y += (dy >= 0.0f ? push : -push);
-                    }
-                });
+            TradPhysicsBody body = { p->x, p->y, v->x, v->y, c->w, c->h, false };
+            bool grounded = trad_physics_step(&body, g.dt, platforms, platform_count);
+            p->x = body.x;
+            p->y = body.y;
+            v->x = body.vx;
+            v->y = body.vy;
             if (ps) {
                 ps->grounded = grounded;
                 if (p->y < DEATH_Y) {
@@ -1143,7 +1014,7 @@ static void draw_world(void) {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Renderable *r = CECS_QUERY_GET_FAST(&_q, Renderable);
             Collider *c = CECS_GET(&g.world, _q.entity, Collider);
-            float draw_y = c ? p->y - c->h * 0.5f : p->y;
+            float draw_y = c ? trad_default_draw_y(p->y, c->h) : p->y;
             if (r->kind == RK_PARTICLE) {
                 draw_box3(p->x, p->y, p->z, r->sx, r->sy, r->sz, r->r, r->g, r->b, r->a);
                 continue;
@@ -1154,7 +1025,7 @@ static void draw_world(void) {
             if (CECS_QUERY_HAS_FAST(&_q, PlayerTag)) {
                 continue;
             } else if (r->kind == RK_MESH && c && platform_mesh_is_unit_width(r->mesh)) {
-                draw_y = p->y + c->h * 0.5f - trad_meshes[r->mesh].height * r->sy;
+                draw_y = trad_unit_platform_draw_y(p->y, c->h, trad_meshes[r->mesh].height, r->sy);
             } else if (r->kind == RK_PICKUP) {
                 draw_y += 0.1f + sinf(g.time * 4.0f + r->pulse) * 0.08f;
             } else if (r->kind == RK_HAZARD && r->mesh == TRAD_MESH_SAW) {
@@ -1274,7 +1145,7 @@ static void draw_ui(void) {
     }
 
     if (touch_controls_visible()) {
-        TouchLayout layout = touch_layout();
+        TradTouchLayout layout = touch_layout();
         float band_y = h - control_reserve_h();
         draw_rect2(0.0f, band_y, w, h - band_y, 45, 111, 137, 96);
         draw_square_control2(layout.left_x, layout.left_y, layout.size, g.input.touch_left, -1, 0);
