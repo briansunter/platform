@@ -1,11 +1,19 @@
 PROJECT := trad
 BUILD_DIR := build
 WEB_DIR := dist
-CECS_DIR ?= ../c-ecs
+CECS_DIR ?= $(or $(wildcard ../c-ecs),$(wildcard ../../c-ecs),../c-ecs)
 SOKOL_DIR := vendor/sokol
-ASSET_OBJ_DIR := assets/vendor/kenney-space-kit/Models/OBJ format
+ASSET_OBJ_DIR := assets/vendor/kenney-platformer-kit/Models/OBJ format
 
-MESH_MODELS := craft_racer craft_speederA craft_speederB craft_cargoA meteor_detailed
+MESH_MODELS := \
+	character-oopi character-oozi character-oobi \
+	block-grass block-grass-large block-grass-long block-grass-low block-grass-narrow \
+	block-grass-large-slope block-grass-overhang-long block-moving block-moving-blue \
+	platform platform-overhang platform-ramp \
+	coin-gold coin-silver coin-bronze heart jewel star key \
+	saw spike-block trap-spikes spring bomb \
+	crate crate-item crate-strong chest barrel \
+	tree tree-pine grass flowers rocks stones sign flag ladder ladder-long
 
 GEN_H := src/generated_assets.h
 GEN_C := src/generated_assets.c
@@ -56,12 +64,13 @@ $(WEB_DIR)/index.html: $(SRC) $(GEN_H) web/shell.html
 	$(EMCC) $(COMMON_CFLAGS) $(WEB_CFLAGS) $(SRC) -o $@ \
 		--shell-file web/shell.html \
 		-sUSE_WEBGL2=1 -sFULL_ES3=1 -sWASM=1 -sALLOW_MEMORY_GROWTH=1 -sNO_FILESYSTEM=1
+	$(PYTHON) -c "from pathlib import Path; p=Path('$@'); s=p.read_text(); s=s.replace('src=\"index.js\"', 'src=\"index.js?v=controls7\"'); p.write_text(s)"
 
 run: native
 	$(BUILD_DIR)/$(PROJECT)
 
 serve: web
-	cd $(WEB_DIR) && $(PYTHON) -m http.server 8000
+	$(PYTHON) tools/serve_no_cache.py --dir $(WEB_DIR) --port 8000
 
 clean:
 	rm -rf $(BUILD_DIR) $(WEB_DIR) $(GEN_H) $(GEN_C)
