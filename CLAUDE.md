@@ -4,12 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-TRAD Strike is a Raiden-inspired vertical shooter written in C99. It targets both native (macOS/Linux) and WebAssembly (browser) via [Sokol](https://github.com/floooh/sokol) for graphics/input and a header-only ECS library (`c-ecs`) for gameplay entities.
+Platform is a 2D platformer rendered with isometric 3D models, written in C99. It targets both native (macOS/Linux) and WebAssembly (browser) via [Sokol](https://github.com/floooh/sokol) for graphics/input and a header-only ECS library (`c-ecs`) for gameplay entities.
 
 ## Commands
 
 ```bash
-make native       # Build native binary to build/trad
+make native       # Build native binary to build/platform
 make web          # Build WASM to dist/
 make run          # Build and run native
 make serve        # Build web and serve at http://127.0.0.1:8000 (cache-busting dev server)
@@ -24,25 +24,29 @@ make all          # Build both native and web
 
 ## Architecture
 
-All game code lives in `src/main.c` (~1400 lines). There are no other hand-written source files.
+`src/main.c` owns the Sokol host, ECS adapter, level construction, systems, and rendering. Deterministic controls, physics, and player kinematics live in the testable `src/game_core.{h,c}` module.
 
 ### Asset pipeline
 
-`tools/obj_to_c.py` converts OBJ meshes from `assets/vendor/kenney-space-kit/` into `src/generated_assets.{h,c}`. It bakes per-vertex lighting at conversion time so the renderer does zero lighting math at runtime. The Makefile runs this script automatically when OBJ files change. `generated_assets.c` defines `trad_meshes[]` (array of `TradMesh`) and the `TradMeshId` enum used throughout `main.c`.
+`tools/obj_to_c.py` converts OBJ meshes from `assets/vendor/kenney-platformer-kit/` into `src/generated_assets.{h,c}`. It bakes per-vertex lighting at conversion time so the renderer does zero lighting math at runtime. The Makefile runs this script automatically when OBJ files change. `generated_assets.c` defines `game_meshes[]` (array of `GameMesh`) and the `GameMeshId` enum used throughout `main.c`.
 
 ### ECS layout
 
-`main.c` uses `c-ecs` with a flat, stack-allocated world. Components are plain structs (`Position`, `Velocity`, `Collider`, `Health`, `Lifetime`, `Damage`, `Pickup`, `Renderable`, `EnemyBrain`). Tags (`PlayerTag`, `EnemyTag`, `PlayerShotTag`, `EnemyShotTag`, `ParticleTag`, `PickupTag`) identify entity types. The `Game` struct holds the world, schedule, input state, starfield, and game counters.
+`main.c` uses the current `c-ecs` filter/query API with a flat, stack-allocated world. Components are plain structs (`Position`, `Velocity`, `Collider`, `Health`, `Lifetime`, `Pickup`, `Renderable`, `Platform`, `EnemyBrain`, `PlayerState`). Tags (`PlayerTag`, `EnemyTag`, `PlatformTag`, `PickupTag`, `HazardTag`, `ParticleTag`, `GoalTag`) identify entity types. Type registration and named `cecs_filter` masks are rebuilt together when the world resets; systems and rendering use `CECS_QUERY_EACH_FILTER` so query intent is centralized and validated once.
 
 ### System execution order (registered in `init`)
 
-1. `spawn_system` — enemy/pickup wave spawning on timers
-2. `player_system` — input, movement, weapon fire
-3. `enemy_system` — AI steering and firing
-4. `movement_system` — applies velocities
-5. `collision_system` — projectile/entity hit detection
-6. `lifetime_system` — decrements timers, marks expired entities
-7. `cleanup_system` — removes dead entities from world
+1. `platform_system` — updates moving platform positions
+2. `carry_system` — moves actors with platforms
+3. `player_system` — input, movement, jump, and dash
+4. `enemy_system` — AI steering
+5. `physics_system` — gravity and platform collision
+6. `pickup_system` — pickup animation
+7. `hazard_system` — hazard animation
+8. `collision_system` — player/entity interactions
+9. `particle_system` — particle motion
+10. `lifetime_system` — despawns expired entities
+11. `cleanup_system` — removes off-screen transient entities
 
 ### Rendering
 

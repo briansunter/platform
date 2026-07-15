@@ -1,7 +1,8 @@
-PROJECT := trad
+PROJECT := platform
 BUILD_DIR := build
 WEB_DIR := dist
 CECS_DIR ?= $(or $(wildcard ../c-ecs),$(wildcard ../../c-ecs),../c-ecs)
+CECS_H := $(CECS_DIR)/cecs.h
 SOKOL_DIR := vendor/sokol
 ASSET_OBJ_DIR := assets/vendor/kenney-platformer-kit/Models/OBJ format
 
@@ -61,13 +62,13 @@ $(GEN_H) $(GEN_C): tools/obj_to_c.py
 
 native: $(BUILD_DIR)/$(PROJECT)
 
-$(BUILD_DIR)/$(PROJECT): $(SRC) $(GEN_H) $(CORE_H)
+$(BUILD_DIR)/$(PROJECT): $(SRC) $(GEN_H) $(CORE_H) $(CECS_H)
 	mkdir -p $(BUILD_DIR)
 	$(CC) $(COMMON_CFLAGS) $(NATIVE_CFLAGS) $(NATIVE_BACKEND_CFLAGS) $(SRC) -o $@ $(NATIVE_LDLIBS) -lm
 
 web: $(WEB_DIR)/index.html
 
-$(WEB_DIR)/index.html: $(SRC) $(GEN_H) $(CORE_H) web/shell.html
+$(WEB_DIR)/index.html: $(SRC) $(GEN_H) $(CORE_H) $(CECS_H) web/shell.html
 	mkdir -p $(WEB_DIR)
 	$(EMCC) $(COMMON_CFLAGS) $(WEB_CFLAGS) $(SRC) -o $@ \
 		--shell-file web/shell.html \

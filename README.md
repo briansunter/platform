@@ -1,10 +1,12 @@
-# TRAD Strike
+# Platform
 
-A small Raiden Trad-inspired vertical shooter written in C99 with:
+A small 3D-styled 2D platformer written in C99 with:
 
 - Sokol for native and browser rendering/input.
 - `../c-ecs` for gameplay entities and systems.
-- Kenney Space Kit 3D models converted to static C mesh data at build time.
+- Kenney Platformer Kit 3D models converted to static C mesh data at build time.
+
+![Platform gameplay screenshot](docs/images/platform-hero.webp)
 
 ## Build
 
@@ -19,7 +21,7 @@ Native only:
 
 ```sh
 make native
-./build/trad
+./build/platform
 ```
 
 Browser:
@@ -40,8 +42,8 @@ make coverage   # Enforces >=90% line and branch coverage for src/game_core.c
 
 ## Controls
 
-Desktop supports keyboard and mouse. Mobile uses touch on the left half for movement and the right half for firing.
+Desktop uses keyboard (WASD/arrows + space to jump). Mobile uses touch: left half for movement, right half to jump.
 
 ## Assets
 
-3D models come from Kenney Space Kit, licensed CC0. The original asset license is included at `assets/vendor/kenney-space-kit/License.txt`.
+3D models come from Kenney Platformer Kit, licensed CC0. The original asset license is included at `assets/vendor/kenney-platformer-kit/License.txt`.
