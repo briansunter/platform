@@ -32,24 +32,24 @@
 #define PI 3.14159265358979323846f
 #define ARRAY_COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-#define LEVEL_END_X TRAD_LEVEL_END_X
-#define DEATH_Y TRAD_DEATH_Y
-#define GRAVITY TRAD_GRAVITY
-#define RUN_SPEED TRAD_RUN_SPEED
-#define RUN_ACCEL TRAD_RUN_ACCEL
-#define AIR_ACCEL TRAD_AIR_ACCEL
-#define FRICTION TRAD_FRICTION
-#define JUMP_SPEED TRAD_JUMP_SPEED
-#define JUMP_CUT_SPEED TRAD_JUMP_CUT_SPEED
-#define PLAYER_W TRAD_PLAYER_W
-#define PLAYER_H TRAD_PLAYER_H
+#define LEVEL_END_X GAME_LEVEL_END_X
+#define DEATH_Y GAME_DEATH_Y
+#define GRAVITY GAME_GRAVITY
+#define RUN_SPEED GAME_RUN_SPEED
+#define RUN_ACCEL GAME_RUN_ACCEL
+#define AIR_ACCEL GAME_AIR_ACCEL
+#define FRICTION GAME_FRICTION
+#define JUMP_SPEED GAME_JUMP_SPEED
+#define JUMP_CUT_SPEED GAME_JUMP_CUT_SPEED
+#define PLAYER_W GAME_PLAYER_W
+#define PLAYER_H GAME_PLAYER_H
 #define STAR_COUNT 120
 #define MAX_PLATFORM_COLLISIONS 128
 
-typedef TradPosition Position;
-typedef TradVelocity Velocity;
-typedef TradCollider Collider;
-typedef TradPlayerState PlayerState;
+typedef GamePosition Position;
+typedef GameVelocity Velocity;
+typedef GameCollider Collider;
+typedef GamePlayerState PlayerState;
 typedef struct Health { int hp; } Health;
 typedef struct Lifetime { float seconds; } Lifetime;
 typedef struct Pickup {
@@ -87,6 +87,26 @@ typedef struct PickupTag PickupTag;
 typedef struct HazardTag HazardTag;
 typedef struct ParticleTag ParticleTag;
 typedef struct GoalTag GoalTag;
+
+typedef struct GameFilters {
+    cecs_filter platform_geometry;
+    cecs_filter moving_platforms;
+    cecs_filter actors;
+    cecs_filter platforms;
+    cecs_filter enemies;
+    cecs_filter physics_bodies;
+    cecs_filter pickups;
+    cecs_filter hazards;
+    cecs_filter pickup_collisions;
+    cecs_filter enemy_collisions;
+    cecs_filter hazard_collisions;
+    cecs_filter particles;
+    cecs_filter lifetimes;
+    cecs_filter cleanup;
+    cecs_filter decorations;
+    cecs_filter shadow_casters;
+    cecs_filter renderables;
+} GameFilters;
 
 CECS_COMPONENT_DECLARE(Position);
 CECS_COMPONENT_DECLARE(Velocity);
@@ -158,6 +178,7 @@ typedef struct Star {
 typedef struct Game {
     cecs_world world;
     cecs_schedule schedule;
+    GameFilters filters;
     cecs_entity player;
     InputState input;
     Star stars[STAR_COUNT];
@@ -175,16 +196,18 @@ typedef struct Game {
     bool victory;
     sgl_pipeline solid_pip;
     sgl_pipeline alpha_pip;
+    bool schedule_ready;
+    bool ecs_ready;
 } Game;
 
 static Game g;
 
 static float clampf(float v, float lo, float hi) {
-    return trad_clampf(v, lo, hi);
+    return game_clampf(v, lo, hi);
 }
 
 static float lerpf(float a, float b, float t) {
-    return trad_lerpf(a, b, t);
+    return game_lerpf(a, b, t);
 }
 
 static uint32_t rnd_u32(void) {
@@ -201,10 +224,78 @@ static float rnd_range(float lo, float hi) {
 }
 
 static bool overlap_aabb(Position *a, Collider *ac, Position *b, Collider *bc) {
-    return trad_overlap_aabb(a->x, a->y, ac->w, ac->h, b->x, b->y, bc->w, bc->h);
+    return game_overlap_aabb(a->x, a->y, ac->w, ac->h, b->x, b->y, bc->w, bc->h);
 }
 
-static void add_component_types(cecs_world *world) {
+static bool init_filter(const cecs_world *world, cecs_filter *filter,
+                        const cecs_component_id *required, int required_count,
+                        const cecs_component_id *excluded, int excluded_count) {
+    cecs_filter_init(filter);
+    for (int i = 0; i < required_count; i++) {
+        if (cecs_filter_require(world, filter, required[i]) != CECS_OK) return false;
+    }
+    for (int i = 0; i < excluded_count; i++) {
+        if (cecs_filter_without(world, filter, excluded[i]) != CECS_OK) return false;
+    }
+    return true;
+}
+
+static bool init_game_filters(cecs_world *world, GameFilters *filters) {
+    if (!init_filter(world, &filters->platform_geometry,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(PlatformTag) }, 3,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->moving_platforms,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Platform) }, 2,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->actors,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Velocity) }, 3,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(PlatformTag), CECS_COMPONENT_ID(ParticleTag) }, 2)) return false;
+    if (!init_filter(world, &filters->platforms,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Platform) }, 3,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->enemies,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Velocity), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(EnemyBrain), CECS_COMPONENT_ID(Renderable) }, 5,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->physics_bodies,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Velocity), CECS_COMPONENT_ID(Collider) }, 3,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(PlatformTag), CECS_COMPONENT_ID(ParticleTag) }, 2)) return false;
+    if (!init_filter(world, &filters->pickups,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Pickup), CECS_COMPONENT_ID(Renderable), CECS_COMPONENT_ID(Position) }, 3,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->hazards,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Renderable), CECS_COMPONENT_ID(HazardTag) }, 2,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->pickup_collisions,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Pickup), CECS_COMPONENT_ID(PickupTag) }, 4,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->enemy_collisions,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(EnemyTag) }, 3,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->hazard_collisions,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(HazardTag) }, 3,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(PlatformTag) }, 1)) return false;
+    if (!init_filter(world, &filters->particles,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Velocity) }, 2,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Collider) }, 1)) return false;
+    if (!init_filter(world, &filters->lifetimes,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Lifetime) }, 1,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->cleanup,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position) }, 1,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(PlayerTag) }, 1)) return false;
+    if (!init_filter(world, &filters->decorations,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Renderable) }, 2,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->shadow_casters,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Renderable), CECS_COMPONENT_ID(Collider) }, 3,
+                     NULL, 0)) return false;
+    if (!init_filter(world, &filters->renderables,
+                     (cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Renderable) }, 2,
+                     NULL, 0)) return false;
+    return true;
+}
+
+static bool add_component_types(cecs_world *world, GameFilters *filters) {
     cecs_type_registration types[] = {
         CECS_COMPONENT_TYPE(Position),
         CECS_COMPONENT_TYPE(Velocity),
@@ -224,22 +315,23 @@ static void add_component_types(cecs_world *world) {
         CECS_TAG_TYPE(ParticleTag),
         CECS_TAG_TYPE(GoalTag),
     };
-    (void)CECS_REGISTER_TYPES(world, types);
+    if (CECS_REGISTER_TYPES(world, types) != CECS_OK) return false;
+    return init_game_filters(world, filters);
 }
 
 static bool touch_controls_visible(void) {
-    return trad_touch_controls_visible(sapp_widthf(), sapp_heightf(),
+    return game_touch_controls_visible(sapp_widthf(), sapp_heightf(),
                                        g.input.touch_overlay_timer,
                                        g.input.touch_move_down,
                                        g.input.touch_fire_down);
 }
 
 static float control_reserve_h(void) {
-    return trad_control_reserve_h(sapp_heightf(), touch_controls_visible());
+    return game_control_reserve_h(sapp_heightf(), touch_controls_visible());
 }
 
 static float gameplay_view_h(void) {
-    return trad_gameplay_view_h(sapp_heightf(), control_reserve_h());
+    return game_gameplay_view_h(sapp_heightf(), control_reserve_h());
 }
 
 static float view_half_y(void) {
@@ -247,7 +339,7 @@ static float view_half_y(void) {
 }
 
 static float view_half_x(void) {
-    return trad_view_half_x(sapp_widthf(), gameplay_view_h(), view_half_y());
+    return game_view_half_x(sapp_widthf(), gameplay_view_h(), view_half_y());
 }
 
 static cecs_entity spawn_renderable(uint8_t mesh, uint8_t kind, float x, float y, float z,
@@ -281,16 +373,16 @@ static void spawn_burst(float x, float y, int count, uint8_t r, uint8_t gg, uint
 }
 
 static bool platform_mesh_is_unit_width(uint8_t mesh) {
-    return mesh == TRAD_MESH_PLATFORM ||
-           mesh == TRAD_MESH_PLATFORM_OVERHANG ||
-           mesh == TRAD_MESH_PLATFORM_RAMP ||
-           mesh == TRAD_MESH_BLOCK_MOVING ||
-           mesh == TRAD_MESH_BLOCK_MOVING_BLUE;
+    return mesh == GAME_MESH_PLATFORM ||
+           mesh == GAME_MESH_PLATFORM_OVERHANG ||
+           mesh == GAME_MESH_PLATFORM_RAMP ||
+           mesh == GAME_MESH_BLOCK_MOVING ||
+           mesh == GAME_MESH_BLOCK_MOVING_BLUE;
 }
 
 static void spawn_platform(float x, float y, float w, float h, uint8_t mesh,
                            bool moving, float range_x, float range_y, float speed, float phase) {
-    TradPlatformMetrics metrics = trad_platform_metrics(w, platform_mesh_is_unit_width(mesh));
+    GamePlatformMetrics metrics = game_platform_metrics(w, platform_mesh_is_unit_width(mesh));
     cecs_entity e = spawn_renderable(mesh, RK_MESH, x, y, 0.0f, metrics.visual_sx, h, 1.24f, 0.0f);
     Collider c = { metrics.collider_w, h };
     Platform p = { x, y, x, y, range_x, range_y, speed, phase, moving,
@@ -302,11 +394,11 @@ static void spawn_platform(float x, float y, float w, float h, uint8_t mesh,
 
 static void spawn_pickup(uint8_t kind, float x, float y) {
     static const uint8_t meshes[] = {
-        TRAD_MESH_COIN_GOLD,
-        TRAD_MESH_HEART,
-        TRAD_MESH_JEWEL,
-        TRAD_MESH_STAR,
-        TRAD_MESH_KEY
+        GAME_MESH_COIN_GOLD,
+        GAME_MESH_HEART,
+        GAME_MESH_JEWEL,
+        GAME_MESH_STAR,
+        GAME_MESH_KEY
     };
     cecs_entity e = spawn_renderable(meshes[kind], RK_PICKUP, x, y, 0.0f, 1.22f, 1.22f, 1.22f, 0.0f);
     Collider c = { 0.58f, 0.58f };
@@ -327,7 +419,7 @@ static void spawn_hazard(uint8_t mesh, float x, float y, float w, float h, float
 }
 
 static void spawn_enemy(float x, float y, float min_x, float max_x, uint8_t type) {
-    uint8_t mesh = type ? TRAD_MESH_CHARACTER_OOBI : TRAD_MESH_CHARACTER_OOZI;
+    uint8_t mesh = type ? GAME_MESH_CHARACTER_OOBI : GAME_MESH_CHARACTER_OOZI;
     float s = 1.18f;
     cecs_entity e = spawn_renderable(mesh, RK_ENEMY, x, y, 0.0f, s, s, s, PI * 0.5f);
     Velocity v = { 0.0f, 0.0f };
@@ -342,8 +434,8 @@ static void spawn_enemy(float x, float y, float min_x, float max_x, uint8_t type
 }
 
 static void spawn_player(void) {
-    float s = PLAYER_H / trad_meshes[TRAD_MESH_CHARACTER_OOPI].height;
-    g.player = spawn_renderable(TRAD_MESH_CHARACTER_OOPI, RK_PLAYER, 1.8f, 2.0f, 0.0f, s, s, s, PI * 0.5f);
+    float s = PLAYER_H / game_meshes[GAME_MESH_CHARACTER_OOPI].height;
+    g.player = spawn_renderable(GAME_MESH_CHARACTER_OOPI, RK_PLAYER, 1.8f, 2.0f, 0.0f, s, s, s, PI * 0.5f);
     Velocity v = { 0.0f, 0.0f };
     Collider c = { PLAYER_W, PLAYER_H };
     Health h = { 4 };
@@ -372,29 +464,29 @@ typedef struct LevelEnemy {
 
 static void spawn_level(void) {
     const LevelPlatform solids[] = {
-        { 4.0f, -0.72f, 12.0f, 1.45f, TRAD_MESH_BLOCK_GRASS_LONG },
-        { 18.0f, -0.72f, 8.0f, 1.45f, TRAD_MESH_BLOCK_GRASS_LARGE },
-        { 30.0f, -0.72f, 14.0f, 1.45f, TRAD_MESH_BLOCK_GRASS_LONG },
-        { 51.0f, -0.72f, 20.0f, 1.45f, TRAD_MESH_BLOCK_GRASS_LONG },
-        { 76.0f, -0.72f, 12.0f, 1.45f, TRAD_MESH_BLOCK_GRASS_LONG },
-        { 94.0f, -0.72f, 20.0f, 1.45f, TRAD_MESH_BLOCK_GRASS_LONG },
-        { 122.0f, -0.72f, 30.0f, 1.45f, TRAD_MESH_BLOCK_GRASS_LONG },
-        { 12.5f, 2.7f, 6.0f, 0.60f, TRAD_MESH_PLATFORM },
-        { 23.0f, 4.5f, 5.0f, 0.60f, TRAD_MESH_PLATFORM_OVERHANG },
-        { 36.5f, 2.8f, 7.2f, 0.60f, TRAD_MESH_PLATFORM },
-        { 58.0f, 3.8f, 6.5f, 0.60f, TRAD_MESH_PLATFORM },
-        { 72.0f, 6.6f, 7.0f, 0.60f, TRAD_MESH_PLATFORM_OVERHANG },
-        { 86.0f, 3.4f, 6.0f, 0.60f, TRAD_MESH_PLATFORM },
-        { 104.0f, 5.4f, 7.5f, 0.60f, TRAD_MESH_PLATFORM },
-        { 117.5f, 7.6f, 6.0f, 0.60f, TRAD_MESH_PLATFORM_OVERHANG },
-        { 132.5f, 3.2f, 8.0f, 0.60f, TRAD_MESH_PLATFORM },
+        { 4.0f, -0.72f, 12.0f, 1.45f, GAME_MESH_BLOCK_GRASS_LONG },
+        { 18.0f, -0.72f, 8.0f, 1.45f, GAME_MESH_BLOCK_GRASS_LARGE },
+        { 30.0f, -0.72f, 14.0f, 1.45f, GAME_MESH_BLOCK_GRASS_LONG },
+        { 51.0f, -0.72f, 20.0f, 1.45f, GAME_MESH_BLOCK_GRASS_LONG },
+        { 76.0f, -0.72f, 12.0f, 1.45f, GAME_MESH_BLOCK_GRASS_LONG },
+        { 94.0f, -0.72f, 20.0f, 1.45f, GAME_MESH_BLOCK_GRASS_LONG },
+        { 122.0f, -0.72f, 30.0f, 1.45f, GAME_MESH_BLOCK_GRASS_LONG },
+        { 12.5f, 2.7f, 6.0f, 0.60f, GAME_MESH_PLATFORM },
+        { 23.0f, 4.5f, 5.0f, 0.60f, GAME_MESH_PLATFORM_OVERHANG },
+        { 36.5f, 2.8f, 7.2f, 0.60f, GAME_MESH_PLATFORM },
+        { 58.0f, 3.8f, 6.5f, 0.60f, GAME_MESH_PLATFORM },
+        { 72.0f, 6.6f, 7.0f, 0.60f, GAME_MESH_PLATFORM_OVERHANG },
+        { 86.0f, 3.4f, 6.0f, 0.60f, GAME_MESH_PLATFORM },
+        { 104.0f, 5.4f, 7.5f, 0.60f, GAME_MESH_PLATFORM },
+        { 117.5f, 7.6f, 6.0f, 0.60f, GAME_MESH_PLATFORM_OVERHANG },
+        { 132.5f, 3.2f, 8.0f, 0.60f, GAME_MESH_PLATFORM },
     };
     for (int i = 0; i < ARRAY_COUNT(solids); i++) {
         spawn_platform(solids[i].x, solids[i].y, solids[i].w, solids[i].h, solids[i].mesh, false, 0.0f, 0.0f, 0.0f, 0.0f);
     }
-    spawn_platform(44.0f, 5.0f, 4.8f, 0.58f, TRAD_MESH_BLOCK_MOVING_BLUE, true, 5.2f, 0.0f, 1.1f, 0.0f);
-    spawn_platform(66.0f, 2.6f, 4.6f, 0.58f, TRAD_MESH_BLOCK_MOVING, true, 3.6f, 1.4f, 1.35f, 1.9f);
-    spawn_platform(111.0f, 2.9f, 4.6f, 0.58f, TRAD_MESH_BLOCK_MOVING_BLUE, true, 4.6f, 0.0f, 1.0f, 2.7f);
+    spawn_platform(44.0f, 5.0f, 4.8f, 0.58f, GAME_MESH_BLOCK_MOVING_BLUE, true, 5.2f, 0.0f, 1.1f, 0.0f);
+    spawn_platform(66.0f, 2.6f, 4.6f, 0.58f, GAME_MESH_BLOCK_MOVING, true, 3.6f, 1.4f, 1.35f, 1.9f);
+    spawn_platform(111.0f, 2.9f, 4.6f, 0.58f, GAME_MESH_BLOCK_MOVING_BLUE, true, 4.6f, 0.0f, 1.0f, 2.7f);
 
     const LevelPickup pickups[] = {
         { PICKUP_COIN, 5.0f, 1.25f }, { PICKUP_COIN, 7.0f, 1.25f }, { PICKUP_COIN, 9.0f, 1.25f },
@@ -422,28 +514,28 @@ static void spawn_level(void) {
         spawn_enemy(enemies[i].x, enemies[i].y, enemies[i].min_x, enemies[i].max_x, enemies[i].type);
     }
 
-    spawn_hazard(TRAD_MESH_SAW, 41.5f, 0.55f, 0.85f, 0.85f, 1.45f);
-    spawn_hazard(TRAD_MESH_TRAP_SPIKES, 63.5f, 0.28f, 1.45f, 0.55f, 1.15f);
-    spawn_hazard(TRAD_MESH_SAW, 82.0f, 0.55f, 0.85f, 0.85f, 1.45f);
-    spawn_hazard(TRAD_MESH_SPIKE_BLOCK, 109.0f, 0.45f, 1.0f, 0.9f, 1.15f);
+    spawn_hazard(GAME_MESH_SAW, 41.5f, 0.55f, 0.85f, 0.85f, 1.45f);
+    spawn_hazard(GAME_MESH_TRAP_SPIKES, 63.5f, 0.28f, 1.45f, 0.55f, 1.15f);
+    spawn_hazard(GAME_MESH_SAW, 82.0f, 0.55f, 0.85f, 0.85f, 1.45f);
+    spawn_hazard(GAME_MESH_SPIKE_BLOCK, 109.0f, 0.45f, 1.0f, 0.9f, 1.15f);
 
-    cecs_entity spring = spawn_renderable(TRAD_MESH_SPRING, RK_MESH, 69.0f, 0.18f, 0.0f, 1.4f, 1.4f, 1.4f, 0.0f);
+    cecs_entity spring = spawn_renderable(GAME_MESH_SPRING, RK_MESH, 69.0f, 0.18f, 0.0f, 1.4f, 1.4f, 1.4f, 0.0f);
     Collider spring_c = { 0.9f, 0.35f };
     (void)CECS_ADD(&g.world, spring, Collider, &spring_c);
     (void)CECS_ADD(&g.world, spring, HazardTag, NULL);
 
     for (int i = 0; i < 15; i++) {
         float x = (float)i * 9.0f + rnd_range(1.5f, 6.5f);
-        uint8_t mesh = (i & 1) ? TRAD_MESH_TREE_PINE : TRAD_MESH_TREE;
+        uint8_t mesh = (i & 1) ? GAME_MESH_TREE_PINE : GAME_MESH_TREE;
         float s = rnd_range(1.8f, 2.6f);
         (void)spawn_renderable(mesh, RK_DECOR, x, 0.0f, -2.9f - rnd_range(0.0f, 1.2f), s, s, s, rnd_range(-0.12f, 0.12f));
         if (i % 3 == 0) {
-            (void)spawn_renderable(TRAD_MESH_FLOWERS, RK_DECOR, x + 2.2f, 0.05f, -1.45f, 1.2f, 1.2f, 1.2f, 0.0f);
+            (void)spawn_renderable(GAME_MESH_FLOWERS, RK_DECOR, x + 2.2f, 0.05f, -1.45f, 1.2f, 1.2f, 1.2f, 0.0f);
         } else if (i % 3 == 1) {
-            (void)spawn_renderable(TRAD_MESH_ROCKS, RK_DECOR, x - 2.0f, 0.05f, -1.25f, 1.25f, 1.25f, 1.25f, 0.0f);
+            (void)spawn_renderable(GAME_MESH_ROCKS, RK_DECOR, x - 2.0f, 0.05f, -1.25f, 1.25f, 1.25f, 1.25f, 0.0f);
         }
     }
-    (void)spawn_renderable(TRAD_MESH_FLAG, RK_GOAL, LEVEL_END_X - 1.4f, 0.15f, 0.0f, 2.3f, 2.3f, 2.3f, 0.0f);
+    (void)spawn_renderable(GAME_MESH_FLAG, RK_GOAL, LEVEL_END_X - 1.4f, 0.15f, 0.0f, 2.3f, 2.3f, 2.3f, 0.0f);
     g.checkpoint_x = 1.8f;
     g.checkpoint_y = 2.0f;
 }
@@ -503,7 +595,7 @@ static void hurt_player(float x, float y) {
 static void reset_game(void) {
     memset(&g.world, 0, sizeof(g.world));
     cecs_world_init(&g.world);
-    add_component_types(&g.world);
+    memset(&g.filters, 0, sizeof(g.filters));
     g.player = cecs_entity_null();
     g.dt = 1.0f / 60.0f;
     g.time = 0.0f;
@@ -516,19 +608,25 @@ static void reset_game(void) {
     g.lives = 3;
     g.game_over = false;
     g.victory = false;
+    g.ecs_ready = false;
+    if (!g.schedule_ready || !add_component_types(&g.world, &g.filters)) {
+        g.game_over = true;
+        return;
+    }
+    g.ecs_ready = true;
     spawn_level();
     spawn_player();
 }
 
 enum {
-    CONTROL_NONE = TRAD_CONTROL_NONE,
-    CONTROL_LEFT = TRAD_CONTROL_LEFT,
-    CONTROL_RIGHT = TRAD_CONTROL_RIGHT,
-    CONTROL_JUMP = TRAD_CONTROL_JUMP
+    CONTROL_NONE = GAME_CONTROL_NONE,
+    CONTROL_LEFT = GAME_CONTROL_LEFT,
+    CONTROL_RIGHT = GAME_CONTROL_RIGHT,
+    CONTROL_JUMP = GAME_CONTROL_JUMP
 };
 
-static TradTouchLayout touch_layout(void) {
-    return trad_touch_layout(sapp_widthf(), sapp_heightf(), control_reserve_h());
+static GameTouchLayout touch_layout(void) {
+    return game_touch_layout(sapp_widthf(), sapp_heightf(), control_reserve_h());
 }
 
 static void clear_touch_dpad(void) {
@@ -539,8 +637,8 @@ static void clear_touch_dpad(void) {
 }
 
 static int control_hit_at(float x, float y) {
-    TradTouchLayout layout = touch_layout();
-    return (int)trad_control_hit_at(&layout, touch_controls_visible(), x, y);
+    GameTouchLayout layout = touch_layout();
+    return (int)game_control_hit_at(&layout, touch_controls_visible(), x, y);
 }
 
 static void set_move_control(int control) {
@@ -570,8 +668,7 @@ static void collect_input(float *out_move, bool *out_jump_pressed, bool *out_jum
 
 static bool solid_below(float x, float y, float width) {
     bool found = false;
-    CECS_QUERY_EACH(&g.world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(PlatformTag) }), {
+    CECS_QUERY_EACH_FILTER(&g.world, &g.filters.platform_geometry, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
             float top = p->y + c->h * 0.5f;
@@ -586,8 +683,7 @@ static bool solid_below(float x, float y, float width) {
 
 static void platform_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Platform) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.moving_platforms, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Platform *pl = CECS_QUERY_GET_FAST(&_q, Platform);
             pl->prev_x = p->x;
@@ -602,14 +698,11 @@ static void platform_system(cecs_world *world, void *ctx) {
 
 static void carry_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Velocity) }), {
-            if (CECS_QUERY_HAS_FAST(&_q, PlatformTag) || CECS_QUERY_HAS_FAST(&_q, ParticleTag)) continue;
+    CECS_QUERY_EACH_FILTER(world, &g.filters.actors, {
             Position *ap = CECS_QUERY_GET_FAST(&_q, Position);
             Collider *ac = CECS_QUERY_GET_FAST(&_q, Collider);
             float bottom = ap->y - ac->h * 0.5f;
-            CECS_QUERY_EACH(world,
-                ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Platform) }), {
+            CECS_QUERY_EACH_FILTER(world, &g.filters.platforms, {
                     Position *pp = CECS_QUERY_GET_FAST(&_q, Position);
                     Collider *pc = CECS_QUERY_GET_FAST(&_q, Collider);
                     Platform *pl = CECS_QUERY_GET_FAST(&_q, Platform);
@@ -637,9 +730,9 @@ static void player_system(cecs_world *world, void *ctx) {
     bool jump_pressed, jump_down, dash_pressed;
     collect_input(&move, &jump_pressed, &jump_down, &dash_pressed);
 
-    TradPlayerKinematics body = { p->x, p->y, v->x, v->y, g.checkpoint_x, g.checkpoint_y };
-    TradPlayerInput input = { move, jump_pressed, jump_down, dash_pressed, g.input.b_pressed };
-    TradPlayerStepResult step = trad_player_step(&body, ps, &input, g.dt);
+    GamePlayerKinematics body = { p->x, p->y, v->x, v->y, g.checkpoint_x, g.checkpoint_y };
+    GamePlayerInput input = { move, jump_pressed, jump_down, dash_pressed, g.input.b_pressed };
+    GamePlayerStepResult step = game_player_step(&body, ps, &input, g.dt);
     p->x = body.x;
     p->y = body.y;
     v->x = body.vx;
@@ -660,8 +753,7 @@ static void player_system(cecs_world *world, void *ctx) {
 
 static void enemy_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Velocity), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(EnemyBrain), CECS_COMPONENT_ID(Renderable) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.enemies, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Velocity *v = CECS_QUERY_GET_FAST(&_q, Velocity);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
@@ -682,28 +774,25 @@ static void enemy_system(cecs_world *world, void *ctx) {
 
 static void physics_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    TradPlatformCollision platforms[MAX_PLATFORM_COLLISIONS];
+    GamePlatformCollision platforms[MAX_PLATFORM_COLLISIONS];
     int platform_count = 0;
 
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Platform) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.platforms, {
             if (platform_count >= MAX_PLATFORM_COLLISIONS) continue;
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
             Platform *pl = CECS_QUERY_GET_FAST(&_q, Platform);
-            platforms[platform_count++] = (TradPlatformCollision){ p->x, p->y, c->w, c->h, pl->style };
+            platforms[platform_count++] = (GamePlatformCollision){ p->x, p->y, c->w, c->h, pl->style };
         });
 
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Velocity), CECS_COMPONENT_ID(Collider) }), {
-            if (CECS_QUERY_HAS_FAST(&_q, PlatformTag) || CECS_QUERY_HAS_FAST(&_q, ParticleTag)) continue;
+    CECS_QUERY_EACH_FILTER(world, &g.filters.physics_bodies, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Velocity *v = CECS_QUERY_GET_FAST(&_q, Velocity);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
             PlayerState *ps = CECS_GET(world, _q.entity, PlayerState);
 
-            TradPhysicsBody body = { p->x, p->y, v->x, v->y, c->w, c->h, false };
-            bool grounded = trad_physics_step(&body, g.dt, platforms, platform_count);
+            GamePhysicsBody body = { p->x, p->y, v->x, v->y, c->w, c->h, false };
+            bool grounded = game_physics_step(&body, g.dt, platforms, platform_count);
             p->x = body.x;
             p->y = body.y;
             v->x = body.vx;
@@ -722,8 +811,7 @@ static void physics_system(cecs_world *world, void *ctx) {
 
 static void pickup_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Pickup), CECS_COMPONENT_ID(Renderable), CECS_COMPONENT_ID(Position) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.pickups, {
             Pickup *pickup = CECS_QUERY_GET_FAST(&_q, Pickup);
             Renderable *r = CECS_QUERY_GET_FAST(&_q, Renderable);
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
@@ -736,8 +824,7 @@ static void pickup_system(cecs_world *world, void *ctx) {
 
 static void hazard_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Renderable), CECS_COMPONENT_ID(HazardTag) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.hazards, {
             Renderable *r = CECS_QUERY_GET_FAST(&_q, Renderable);
             r->roll += g.dt * 5.6f;
             r->yaw += g.dt * 1.4f;
@@ -753,8 +840,7 @@ static void collision_system(cecs_world *world, void *ctx) {
     Health *player_h = CECS_GET(world, g.player, Health);
     if (!player_p || !player_v || !player_c) return;
 
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(Pickup), CECS_COMPONENT_ID(PickupTag) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.pickup_collisions, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
             Pickup *pickup = CECS_QUERY_GET_FAST(&_q, Pickup);
@@ -779,8 +865,7 @@ static void collision_system(cecs_world *world, void *ctx) {
             (void)cecs_despawn(world, _q.entity);
         });
 
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(EnemyTag) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.enemy_collisions, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
             if (!overlap_aabb(player_p, player_c, p, c)) continue;
@@ -794,14 +879,12 @@ static void collision_system(cecs_world *world, void *ctx) {
             }
         });
 
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Collider), CECS_COMPONENT_ID(HazardTag) }), {
-            if (CECS_QUERY_HAS_FAST(&_q, PlatformTag)) continue;
+    CECS_QUERY_EACH_FILTER(world, &g.filters.hazard_collisions, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
             if (!overlap_aabb(player_p, player_c, p, c)) continue;
             Renderable *r = CECS_GET(world, _q.entity, Renderable);
-            if (r && r->mesh == TRAD_MESH_SPRING && player_v->y <= 0.0f && player_p->y > p->y + 0.25f) {
+            if (r && r->mesh == GAME_MESH_SPRING && player_v->y <= 0.0f && player_p->y > p->y + 0.25f) {
                 player_v->y = JUMP_SPEED * 1.18f;
                 spawn_burst(p->x, p->y + 0.35f, 12, 112, 220, 255);
             } else {
@@ -816,9 +899,7 @@ static void collision_system(cecs_world *world, void *ctx) {
 
 static void particle_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH_WITHOUT(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Velocity) }),
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Collider) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.particles, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Velocity *v = CECS_QUERY_GET_FAST(&_q, Velocity);
             p->x += v->x * g.dt;
@@ -829,8 +910,7 @@ static void particle_system(cecs_world *world, void *ctx) {
 
 static void lifetime_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Lifetime) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.lifetimes, {
             Lifetime *lt = CECS_QUERY_GET_FAST(&_q, Lifetime);
             lt->seconds -= g.dt;
             if (lt->seconds <= 0.0f) {
@@ -841,9 +921,7 @@ static void lifetime_system(cecs_world *world, void *ctx) {
 
 static void cleanup_system(cecs_world *world, void *ctx) {
     (void)ctx;
-    CECS_QUERY_EACH_WITHOUT(world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position) }),
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(PlayerTag) }), {
+    CECS_QUERY_EACH_FILTER(world, &g.filters.cleanup, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             if (p->x < g.camera_x - 36.0f || p->x > LEVEL_END_X + 10.0f || p->y < DEATH_Y - 12.0f) {
                 if (!CECS_QUERY_HAS_FAST(&_q, PlatformTag) && !CECS_QUERY_HAS_FAST(&_q, PickupTag) &&
@@ -913,7 +991,7 @@ static void draw_box3(float x, float y, float z, float sx, float sy, float sz, u
 }
 
 static void draw_mesh(uint8_t mesh_id, float x, float y, float z, Renderable *rr) {
-    const TradMesh *mesh = &trad_meshes[mesh_id];
+    const GameMesh *mesh = &game_meshes[mesh_id];
     sgl_push_matrix();
     sgl_translate(x, y, z);
     sgl_rotate(rr->yaw, 0.0f, 1.0f, 0.0f);
@@ -922,7 +1000,7 @@ static void draw_mesh(uint8_t mesh_id, float x, float y, float z, Renderable *rr
     sgl_scale(rr->sx, rr->sy, rr->sz);
     sgl_begin_triangles();
     for (int i = 0; i < mesh->vertex_count; i++) {
-        const TradVertex *v = &mesh->vertices[i];
+        const GameVertex *v = &mesh->vertices[i];
         sgl_v3f_c4b(v->x, v->y, v->z, v->r, v->g, v->b, rr->a);
     }
     sgl_end();
@@ -963,6 +1041,7 @@ static void draw_background(float left, float right, float bottom, float top) {
 }
 
 static void draw_world(void) {
+    if (!g.ecs_ready) return;
     float half_x = view_half_x();
     float half_y = view_half_y();
     float view_w = sapp_widthf();
@@ -987,8 +1066,7 @@ static void draw_world(void) {
     draw_background(left, right, bottom, top);
 
     sgl_load_pipeline(g.alpha_pip);
-    CECS_QUERY_EACH(&g.world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Renderable) }), {
+    CECS_QUERY_EACH_FILTER(&g.world, &g.filters.decorations, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Renderable *r = CECS_QUERY_GET_FAST(&_q, Renderable);
             if (r->kind != RK_DECOR) continue;
@@ -998,8 +1076,7 @@ static void draw_world(void) {
         });
 
     sgl_load_pipeline(g.alpha_pip);
-    CECS_QUERY_EACH(&g.world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Renderable), CECS_COMPONENT_ID(Collider) }), {
+    CECS_QUERY_EACH_FILTER(&g.world, &g.filters.shadow_casters, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Renderable *r = CECS_QUERY_GET_FAST(&_q, Renderable);
             Collider *c = CECS_QUERY_GET_FAST(&_q, Collider);
@@ -1009,12 +1086,11 @@ static void draw_world(void) {
         });
 
     sgl_load_pipeline(g.solid_pip);
-    CECS_QUERY_EACH(&g.world,
-        ((cecs_component_id[]){ CECS_COMPONENT_ID(Position), CECS_COMPONENT_ID(Renderable) }), {
+    CECS_QUERY_EACH_FILTER(&g.world, &g.filters.renderables, {
             Position *p = CECS_QUERY_GET_FAST(&_q, Position);
             Renderable *r = CECS_QUERY_GET_FAST(&_q, Renderable);
             Collider *c = CECS_GET(&g.world, _q.entity, Collider);
-            float draw_y = c ? trad_default_draw_y(p->y, c->h) : p->y;
+            float draw_y = c ? game_default_draw_y(p->y, c->h) : p->y;
             if (r->kind == RK_PARTICLE) {
                 draw_box3(p->x, p->y, p->z, r->sx, r->sy, r->sz, r->r, r->g, r->b, r->a);
                 continue;
@@ -1025,10 +1101,10 @@ static void draw_world(void) {
             if (CECS_QUERY_HAS_FAST(&_q, PlayerTag)) {
                 continue;
             } else if (r->kind == RK_MESH && c && platform_mesh_is_unit_width(r->mesh)) {
-                draw_y = trad_unit_platform_draw_y(p->y, c->h, trad_meshes[r->mesh].height, r->sy);
+                draw_y = game_unit_platform_draw_y(p->y, c->h, game_meshes[r->mesh].height, r->sy);
             } else if (r->kind == RK_PICKUP) {
                 draw_y += 0.1f + sinf(g.time * 4.0f + r->pulse) * 0.08f;
-            } else if (r->kind == RK_HAZARD && r->mesh == TRAD_MESH_SAW) {
+            } else if (r->kind == RK_HAZARD && r->mesh == GAME_MESH_SAW) {
                 draw_y += sinf(g.time * 6.0f + r->pulse) * 0.04f;
             }
             draw_mesh(r->mesh, p->x, draw_y, p->z, r);
@@ -1145,7 +1221,7 @@ static void draw_ui(void) {
     }
 
     if (touch_controls_visible()) {
-        TradTouchLayout layout = touch_layout();
+        GameTouchLayout layout = touch_layout();
         float band_y = h - control_reserve_h();
         draw_rect2(0.0f, band_y, w, h - band_y, 45, 111, 137, 96);
         draw_square_control2(layout.left_x, layout.left_y, layout.size, g.input.touch_left, -1, 0);
@@ -1216,17 +1292,18 @@ static void init(void) {
     });
 
     cecs_schedule_init(&g.schedule);
-    (void)cecs_schedule_add(&g.schedule, platform_system, &g);
-    (void)cecs_schedule_add(&g.schedule, carry_system, &g);
-    (void)cecs_schedule_add(&g.schedule, player_system, &g);
-    (void)cecs_schedule_add(&g.schedule, enemy_system, &g);
-    (void)cecs_schedule_add(&g.schedule, physics_system, &g);
-    (void)cecs_schedule_add(&g.schedule, pickup_system, &g);
-    (void)cecs_schedule_add(&g.schedule, hazard_system, &g);
-    (void)cecs_schedule_add(&g.schedule, collision_system, &g);
-    (void)cecs_schedule_add(&g.schedule, particle_system, &g);
-    (void)cecs_schedule_add(&g.schedule, lifetime_system, &g);
-    (void)cecs_schedule_add(&g.schedule, cleanup_system, &g);
+    g.schedule_ready = true;
+    if (cecs_schedule_add(&g.schedule, platform_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, carry_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, player_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, enemy_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, physics_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, pickup_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, hazard_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, collision_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, particle_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, lifetime_system, &g) != CECS_OK) g.schedule_ready = false;
+    if (cecs_schedule_add(&g.schedule, cleanup_system, &g) != CECS_OK) g.schedule_ready = false;
     init_stars();
     reset_game();
 }
@@ -1467,7 +1544,7 @@ sapp_desc sokol_main(int argc, char **argv) {
         .height = 720,
         .sample_count = 4,
         .high_dpi = true,
-        .window_title = "TRAD Run",
+        .window_title = "Platform",
         .icon.sokol_default = true,
         .logger.func = slog_func,
         .html5 = {

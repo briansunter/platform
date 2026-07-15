@@ -1,5 +1,5 @@
 {
-  description = "TRAD Strike Sokol/c-ecs shooter";
+  description = "Platform — Sokol/c-ecs 3D platformer";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   inputs.cecs = {
@@ -49,7 +49,7 @@
           ];
         in {
           default = pkgs.stdenv.mkDerivation {
-            pname = "trad-strike";
+            pname = "platform";
             version = "0.1.0";
             src = ./.;
             nativeBuildInputs = [ pkgs.python3 pkgs.gnumake ];
@@ -62,7 +62,7 @@
             installPhase = ''
               runHook preInstall
               mkdir -p $out/bin
-              cp build/trad $out/bin/trad
+              cp build/platform $out/bin/platform
               runHook postInstall
             '';
           };
